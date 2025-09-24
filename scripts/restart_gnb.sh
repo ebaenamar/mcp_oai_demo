@@ -93,23 +93,57 @@ log_message() {
 stop_existing_gnb() {
     log_message "Stopping existing gNB processes..."
     
-    # Find and kill all nr-softmodem processes
-    local pids=$(pgrep -f "nr-softmodem" 2>/dev/null || true)
+    # Find processes containing nr-softmodem with more specific pattern
+    local pids=$(pgrep -f "nr-softmodem.*-O.*\.conf" 2>/dev/null || true)
     
     if [[ -n "$pids" ]]; then
         log_message "Found gNB processes: $pids"
-        log_message "Killing processes..."
-        echo "$pids" | xargs -r kill -TERM 2>/dev/null || true  # Graceful first
-        sleep 3
-        remaining=$(pgrep -f "nr-softmodem" 2>/dev/null || true)
-        if [[ -n "$remaining" ]]; then
-            echo "$remaining" | xargs -r kill -KILL 2>/dev/null || true  # Force if needed
-        sleep 1
+        
+        # Try graceful shutdown first (SIGTERM)
+        log_message "Attempting graceful shutdown..."
+        echo "$pids" | xargs -r kill -TERM 2>/dev/null || true
+        
+        # Wait for graceful shutdown with timeout
+        log_message "Waiting for processes to terminate gracefully (timeout: ${RESTART_TIMEOUT}s)..."
+        local count=0
+        while [[ $count -lt $RESTART_TIMEOUT ]]; do
+            local remaining_pids=$(pgrep -f "nr-softmodem.*-O.*\.conf" 2>/dev/null || true)
+            if [[ -z "$remaining_pids" ]]; then
+                log_message "All gNB processes stopped gracefully"
+                break
+            fi
+            log_message "Still waiting for processes: $remaining_pids (${count}/${RESTART_TIMEOUT}s)"
+            sleep 1
+            ((count++))
+        done
+        
+        # Final check and force kill if still running
+        local final_pids=$(pgrep -f "nr-softmodem.*-O.*\.conf" 2>/dev/null || true)
+        if [[ -n "$final_pids" ]]; then
+            log_message "Force killing remaining gNB processes: $final_pids"
+            echo "$final_pids" | xargs -r kill -KILL 2>/dev/null || true
+            
+            # Wait additional time after force kill
+            log_message "Waiting for force-killed processes to fully terminate..."
+            sleep 5
+            
+            # Verify complete termination
+            local verify_pids=$(pgrep -f "nr-softmodem.*-O.*\.conf" 2>/dev/null || true)
+            if [[ -n "$verify_pids" ]]; then
+                log_message "ERROR: Failed to stop gNB processes: $verify_pids"
+                log_message "Cannot proceed with restart - processes still running"
+                exit 1
+            fi
         fi
-        log_message "gNB processes stopped"
+        
+        log_message "All gNB processes successfully terminated"
     else
         log_message "No existing gNB processes found"
     fi
+    
+    # Additional safety delay to ensure system cleanup
+    log_message "Waiting for system cleanup..."
+    sleep 3
 }
 
 
@@ -119,6 +153,12 @@ validate_config() {
     
     if [[ ! -f "$config_path" ]]; then
         log_message "ERROR: Configuration file not found: $config_path"
+        exit 1
+    fi
+    
+    # Validate that the configuration file has valid gNB configuration
+    if ! grep -q "gNBs" "$config_path"; then
+        log_message "ERROR: Invalid configuration file format - missing gNBs section"
         exit 1
     fi
     
@@ -147,7 +187,7 @@ start_gnb() {
     log_message "Starting gNB with updated configuration..."
     
     # CRITICAL: Verify no gNB processes are running before starting
-    local running_check=$(pgrep -f "nr-softmodem" 2>/dev/null || true)
+    local running_check=$(pgrep -f "nr-softmodem.*-O.*\.conf" 2>/dev/null || true)
     if [[ -n "$running_check" ]]; then
         log_message "ERROR: gNB processes still running before start: $running_check"
         log_message "Cannot start new gNB while old processes are active"
@@ -178,16 +218,32 @@ start_gnb() {
     log_message "gNB started with PID: $gnb_pid"
     log_message "Log file created: $log_file"
     
-    # Wait a moment to check if process started successfully
-    sleep 3
+    # Wait longer to check if process started successfully
+    sleep 10
     
     if kill -0 "$gnb_pid" 2>/dev/null; then
+        # Check for critical errors in the log file
+        if [[ -f "$log_file" ]] && tail -n 20 "$log_file" | grep -q "ERROR\|FATAL\|Segmentation fault\|Aborted"; then
+            log_message "ERROR: gNB started but has critical errors in logs"
+            log_message "Check the log file for details: $GNB_BUILD_DIR/$log_file"
+            tail -n 10 "$log_file" | while read line; do
+                log_message "LOG: $line"
+            done
+            exit 1
+        fi
+        
         log_message "gNB process is running successfully"
         echo "gNB restarted successfully with PID $gnb_pid, logging to $log_file"
         return 0
     else
         log_message "ERROR: gNB process failed to start or crashed immediately"
         log_message "Check the log file for details: $GNB_BUILD_DIR/$log_file"
+        if [[ -f "$log_file" ]]; then
+            log_message "Last 10 lines of log file:"
+            tail -n 10 "$log_file" | while read line; do
+                log_message "LOG: $line"
+            done
+        fi
         exit 1
     fi
 }
@@ -205,6 +261,28 @@ check_requirements() {
         log_message "ERROR: Build directory not found: $GNB_BUILD_DIR"
         exit 1
     fi
+    
+    # Check for USRP devices (optional but informative)
+    log_message "Environment check: USRP devices available:"
+    if command -v lsusb >/dev/null 2>&1; then
+        local usrp_devices=$(lsusb | grep -i "ettus\|usrp" || true)
+        if [[ -n "$usrp_devices" ]]; then
+            log_message "Found USRP devices: $usrp_devices"
+        else
+            log_message "WARNING: No USRP devices found via lsusb"
+        fi
+    else
+        log_message "lsusb not available - cannot check for USRP devices"
+    fi
+    
+    # Check available memory
+    if command -v free >/dev/null 2>&1; then
+        local mem_info=$(free -h | head -2)
+        log_message "Memory status:"
+        echo "$mem_info" | while read line; do
+            log_message "  $line"
+        done
+    fi
 }
 
 # Main execution
@@ -220,7 +298,11 @@ main() {
     
     # Stop existing processes
     stop_existing_gnb
-    sleep 5
+    
+    # Wait longer for system cleanup before starting
+    log_message "Waiting for system cleanup before starting new gNB..."
+    sleep 10
+    
     # Start gNB with new configuration
     start_gnb
     

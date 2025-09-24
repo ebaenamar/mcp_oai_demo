@@ -9,6 +9,9 @@ services:
     ports:
       - "8000:8000"
     privileged: true
+    network_mode: "host"
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
     environment:
       # MCP Server Configuration
       - PORT=8000
@@ -27,10 +30,10 @@ services:
       
       # gNB Runtime Configuration (used by restart_gnb.sh)
       - GNB_BUILD_DIR=/app/gnb-logs
-      - GNB_EXECUTABLE=./nr-softmodem
+      - GNB_EXECUTABLE=nr-softmodem
       - GAIN_VALUE=3
       - USRP_TX_THREAD_CONFIG=1
-      - RESTART_TIMEOUT=30
+      - RESTART_TIMEOUT=60
     volumes:
       # Mount the server.py file directly
       - ./server.py:/app/server.py

@@ -29,12 +29,21 @@ COPY requirements.txt .
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Create logs directory
-RUN mkdir -p /app/logs
+# Configure sudo without password for root user
+RUN echo "root ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers && \
+    echo "Defaults !requiretty" >> /etc/sudoers
+
+# Create necessary directories
+RUN mkdir -p /app/logs /app/scripts
+
+# Copy scripts and make them executable
+COPY scripts/ /app/scripts/
+RUN chmod +x /app/scripts/*.sh
 
 # Set environment variables
 ENV PYTHONPATH=/app
 ENV PORT=8000
+ENV LOG_LEVEL=INFO
 
 # Expose the port
 EXPOSE 8000
