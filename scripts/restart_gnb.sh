@@ -205,8 +205,11 @@ start_gnb() {
     # Generate log filename with timestamp
     local log_file="gnb_$(date +%F_%H%M%S).log"
     
-    # Build the command using mounted config file path
-    local cmd="sudo $GNB_EXECUTABLE -O /app/oai-files/$GNB_CONFIG_FILE -g $GAIN_VALUE --usrp-tx-thread-config $USRP_TX_THREAD_CONFIG"
+    # Ensure LD_LIBRARY_PATH is set for the command
+    local lib_path="${LD_LIBRARY_PATH:-/app/oai-cmake/ran_build/build:/app/oai-src/cmake_targets/ran_build/build:/usr/local/lib:/usr/lib/x86_64-linux-gnu}"
+    
+    # Build the command using mounted config file path with proper library path
+    local cmd="sudo LD_LIBRARY_PATH=\"$lib_path\" $GNB_EXECUTABLE -O /app/oai-files/$GNB_CONFIG_FILE -g $GAIN_VALUE --usrp-tx-thread-config $USRP_TX_THREAD_CONFIG"
     
     log_message "Executing command: $cmd"
     log_message "Log file: $GNB_BUILD_DIR/$log_file"
@@ -262,6 +265,67 @@ check_requirements() {
         exit 1
     fi
     
+    # Check and set library paths
+    log_message "Checking OAI library paths..."
+    local lib_paths=(
+        "/app/oai-root/cmake_targets/ran_build/build"
+        "/app/oai-cmake-targets/ran_build/build"
+        "/app/oai-cmake-targets/lte_build_oai/build"
+        "/app/oai-cmake-targets/basic_simulator/build"
+        "/app/oai-common/utils"
+        "/app/oai-targets/bin"
+        "/app/oai-executables"
+        "/app/gnb-logs"
+        "/usr/local/lib"
+        "/usr/lib/x86_64-linux-gnu"
+        "/usr/lib"
+        "/lib"
+        "/lib64"
+    )
+    
+    local found_paths=0
+    for lib_path in "${lib_paths[@]}"; do
+        if [[ -d "$lib_path" ]]; then
+            log_message "✓ Found library path: $lib_path"
+            ((found_paths++))
+        else
+            log_message "⚠ Library path not found: $lib_path"
+        fi
+    done
+    
+    log_message "Found $found_paths out of ${#lib_paths[@]} library paths"
+    
+    # Check for critical OAI libraries in all mounted directories
+    log_message "Searching for critical OAI libraries..."
+    local critical_libs=(
+        "libparams_libconfig.so"
+        "libconfig.so"
+        "libcoding.so"
+        "libPHY.so"
+    )
+    
+    for lib in "${critical_libs[@]}"; do
+        local lib_found=false
+        local found_in=""
+        
+        # Search in all OAI directories recursively
+        for search_dir in "/app/oai-root" "/app/oai-cmake-targets" "/app/oai-common"; do
+            if [[ -d "$search_dir" ]]; then
+                local found_lib=$(find "$search_dir" -name "$lib" -type f 2>/dev/null | head -1)
+                if [[ -n "$found_lib" ]]; then
+                    log_message "✓ Found $lib at: $found_lib"
+                    lib_found=true
+                    found_in="$found_lib"
+                    break
+                fi
+            fi
+        done
+        
+        if [[ "$lib_found" == false ]]; then
+            log_message "⚠ Critical library $lib not found - will try system libraries"
+        fi
+    done
+    
     # Check for USRP devices (optional but informative)
     log_message "Environment check: USRP devices available:"
     if command -v lsusb >/dev/null 2>&1; then
@@ -283,6 +347,9 @@ check_requirements() {
             log_message "  $line"
         done
     fi
+    
+    # Display current LD_LIBRARY_PATH
+    log_message "Current LD_LIBRARY_PATH: ${LD_LIBRARY_PATH:-'not set'}"
 }
 
 # Main execution

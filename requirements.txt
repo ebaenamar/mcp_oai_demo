@@ -1,3 +1,7 @@
 fastmcp>=2.12.2
 httpx>=0.28.1
 mcp[cli]>=1.13.1
+dapps[all]
+hatch
+pyzmq
+numpy

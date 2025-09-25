@@ -2,7 +2,7 @@ FROM python:3.10-slim
 
 WORKDIR /app
 
-# Install system dependencies including sudo
+# Install system dependencies including sudo and OAI dependencies
 RUN apt-get update && \
     apt-get install -y \
         apt-transport-https \
@@ -14,6 +14,22 @@ RUN apt-get update && \
         procps \
         libsctp1 \
         libsctp-dev \
+        libconfig-dev \
+        libconfig9 \
+        libblas-dev \
+        liblapack-dev \
+        liblapacke-dev \
+        libfftw3-dev \
+        libmbedtls-dev \
+        libmbedcrypto3 \
+        libmbedx509-0 \
+        libpthread-stubs0-dev \
+        libusb-1.0-0-dev \
+        usbutils \
+        libczmq-dev \
+        python3-dev \
+        build-essential \
+        git \
         && \
     mkdir -p /etc/apt/keyrings && \
     curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg && \
